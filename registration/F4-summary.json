@@ -1,0 +1,13 @@
+{
+ "code_sha": "6954c8637a808857be98b913ef8497e3de497dec",
+ "f4_commit": "5d5b538215e8eb87917d2785b0f6d5806e20da2d",
+ "f4_commit_time_utc": "2026-12-04T10:12:11Z",
+ "k90_sha256": "927c829c21568d6d8109fa005ff645dcd37f369ecc55176da3aa15298d4aa5fd",
+ "kind": "edge-tracker-f4-summary",
+ "protocol_sha256": "7754bb95af2cbd78c10bac1c9099ee9b4b561252efe8cb2019ae32966c78f65b",
+ "protocol_text_r6_sha256": "8bf153c32fcea800bb1ee21713f41c1764afd8f9743a6b7ab9228f3a52a3941a",
+ "registry_sha256": "0eb0cedf04749c83361099cd210d99d117bad7d7bf0faacb2330a149f6340e6d",
+ "rule_ledger_head_seq": 8,
+ "rule_ledger_head_sha256": "56ef0fbc05d702cd9b60ed396d110e4ee14453a84e9dc287afe7b00b57a3ca99",
+ "scheme": "edge-mirror/1"
+}
