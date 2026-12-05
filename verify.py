@@ -10,10 +10,15 @@ Offline checks:
   * every exclusion listed in <season>/exclusions.log has the listed sha256;
   * every commitment: each revealed field's leaf recomputes and is in the leaf list, the root recomputes from the
     leaf list, and each revealed pick_id recomputes from the revealed fields;
+  * every named price commitment (*.commitments.json: record, field and leaf only) is in its leaf list, is not an
+    opened leaf, and no price field it names was opened anywhere else; every record has exactly one commitment for
+    each of its price fields (PRICE_FIELDS), and none for anything else;
+  * every price reveal under reveals/ (once published): each value and salt recompute to exactly the named
+    commitment for that record and field;
   * heads.log lines are well formed.
 
 With --receipts (needs network and a git clone): each pick root was pushed before its game's kickoff (games.json),
-before its reveal, and after the protocol was published.
+before its reveal, and after the protocol was published; each price reveal was pushed after its commitments.
 """
 import hashlib
 import json
@@ -25,6 +30,12 @@ import urllib.request
 from datetime import datetime, timezone
 
 MARK = "⟦redacted⟧"
+# every record carries exactly one fingerprint per price field (a field the record lacks is committed as absent)
+PRICE_FIELDS = {
+    "picks": ("book", "american", "decimal", "ev", "p_fair", "fair_books", "point"),
+    "closes": ("cons.p", "cons.close_point", "fill.decimal", "fill.american_k75", "fill.source", "fill.reason"),
+    "settlements": ("units",),
+}
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -113,15 +124,20 @@ def commitments(root):
         base = os.path.join(root, s, "commit")
         for dirpath, _, files in os.walk(base):
             for f in files:
-                m = re.match(r"^(.*)\.(root|reveal-[\w-]+)\.json$", f)
+                m = re.match(r"^(.*)\.(root|reveal-[\w-]+|commitments)\.json$", f)
                 if m:
                     stem = os.path.join(dirpath, m.group(1))
                     out.setdefault(stem, {})[m.group(2)] = os.path.join(dirpath, f)
     return out
 
 
+def stem_of(root, k):
+    """The commit/ stem of an object key: <season>/commit/<key without .jsonl.gz>."""
+    return os.path.join(root, k.split("/")[1], "commit", k[: -len(".jsonl.gz")])
+
+
 def check_commitments(root, probs):
-    n_roots = n_open = n_ids = 0
+    n_roots = n_open = n_ids = n_named = 0
     for stem, files in sorted(commitments(root).items()):
         if "root" not in files:
             probs.append("reveal without a root: " + stem)
@@ -130,12 +146,15 @@ def check_commitments(root, probs):
         k, r = rdoc["key"], rdoc["root"]
         n_roots += 1
         if "reveal-now" not in files:
+            if "commitments" in files:
+                probs.append("commitments without the first reveal: " + k)
             continue
         first = json.loads(read(files["reveal-now"]))
         leaves = first["leaves"]
         if root_of(k, first["osalt"], leaves) != r:
             probs.append("root does not recompute: " + k)
         opened = {}
+        opened_leaves = set()
         for name in sorted(files):
             if not name.startswith("reveal-"):
                 continue
@@ -147,7 +166,31 @@ def check_commitments(root, probs):
                 if lf != o["leaf"] or lf not in leaves:
                     probs.append("leaf does not recompute: %s %d %s" % (k, o["i"], o["field"]))
                 opened.setdefault(o["i"], {})[o["field"]] = o["value"]
+                opened_leaves.add(o["leaf"])
                 n_open += 1
+        if "commitments" in files:
+            cdoc = json.loads(read(files["commitments"]))
+            if cdoc.get("key") != k or cdoc.get("root") != r:
+                probs.append("commitments name another key or root: " + k)
+            seen = set()
+            for c in cdoc.get("fields", []):
+                ok = (sorted(c) == ["field", "i", "leaf"] and isinstance(c["leaf"], str) and HEX64.match(c["leaf"])
+                      and c["leaf"] in leaves and c["leaf"] not in opened_leaves and (c["i"], c["field"]) not in seen)
+                if not ok:
+                    probs.append("named commitment is not a hidden leaf of this root: %s %s %s"
+                                 % (k, c.get("i"), c.get("field")))
+                elif c["field"] in opened.get(c["i"], {}):
+                    probs.append("a committed price field was opened outside reveals/: %s %d %s" % (k, c["i"], c["field"]))
+                seen.add((c.get("i"), c.get("field")))
+                n_named += 1
+            want = {(i, f) for i in range(int(first.get("n_records", 0)))
+                    for f in PRICE_FIELDS.get(k.split("/")[0], ())}
+            for i, f in sorted(want - seen):
+                probs.append("price field without a commitment: %s %d %s" % (k, i, f))
+            for extra in sorted(str(x) for x in seen - want):
+                probs.append("commitment for a field that is not a price field: %s %s" % (k, extra))
+        elif k.split("/")[0] in PRICE_FIELDS and int(first.get("n_records", 0)) > 0:
+            probs.append("records without price commitments: " + k)
         if k.startswith("picks/"):
             for i, f in opened.items():
                 need = ("rule_version", "family", "event", "player", "market", "offset", "pick_id")
@@ -156,7 +199,49 @@ def check_commitments(root, probs):
                     if pid != f["pick_id"]:
                         probs.append("pick_id does not recompute: %s %d" % (k, i))
                     n_ids += 1
-    return n_roots, n_open, n_ids
+    return n_roots, n_open, n_ids, n_named
+
+
+def reveal_files(root):
+    base = os.path.join(root, "reveals")
+    out = []
+    for dirpath, _, files in os.walk(base):
+        for f in files:
+            if f.endswith(".json"):
+                out.append(os.path.join(dirpath, f))
+    return sorted(out)
+
+
+def check_reveals(root, probs):
+    """Price reveals: each value + salt recomputes to the named commitment for that record and field."""
+    n = 0
+    for p in reveal_files(root):
+        doc = json.loads(read(p))
+        k = doc.get("key", "")
+        if not k.endswith(".jsonl.gz") or len(k.split("/")) != 5:
+            probs.append("reveal with a bad key: " + os.path.relpath(p, root))
+            continue
+        want = os.path.join(root, "reveals", k[: -len(".jsonl.gz")] + ".json")
+        if os.path.abspath(p) != os.path.abspath(want):
+            probs.append("reveal at the wrong path: " + k)
+        stem = stem_of(root, k)
+        need = [stem + x for x in (".root.json", ".reveal-now.json", ".commitments.json")]
+        if not all(os.path.exists(x) for x in need):
+            probs.append("reveal before its root, first reveal or commitments: " + k)
+            continue
+        r = json.loads(read(need[0]))["root"]
+        leaves = set(json.loads(read(need[1]))["leaves"])
+        named = {}
+        for c in json.loads(read(need[2])).get("fields", []):
+            named[(c["i"], c["field"])] = c["leaf"]
+        if doc.get("root") != r:
+            probs.append("reveal names another root: " + k)
+        for o in doc.get("fields", []):
+            lf = leaf_of(k, o["i"], o["field"], o["value"], o["salt"])
+            if lf != o["leaf"] or named.get((o["i"], o["field"])) != lf or lf not in leaves:
+                probs.append("price reveal does not match its commitment: %s %d %s" % (k, o["i"], o["field"]))
+            n += 1
+    return n
 
 
 def git(*a):
@@ -222,6 +307,13 @@ def check_receipts(root, probs, slug, branch):
             if t_rev is not None and t_rev < t_root:
                 probs.append("receipts: reveal pushed before its root: " + k)
         checked += 1
+    for p in reveal_files(root):
+        k = json.loads(read(p)).get("key", "")
+        t_rev = receipt(first_commit(os.path.relpath(p, root)), entries)
+        com = stem_of(root, k) + ".commitments.json"
+        t_com = receipt(first_commit(os.path.relpath(com, root)), entries) if os.path.exists(com) else None
+        if t_rev is not None and (t_com is None or t_rev < t_com):
+            probs.append("receipts: price reveal pushed before its commitments: " + k)
     return checked
 
 
@@ -232,9 +324,11 @@ def main(argv):
     n_lines = check_protocol(root, probs)
     n_ex = check_exclusions(root, probs)
     n_heads = check_heads(root, probs)
-    n_roots, n_open, n_ids = check_commitments(root, probs)
-    print("protocol: %d changed lines tied; exclusions: %d; heads: %d; roots: %d; opened fields: %d; pick ids: %d"
-          % (n_lines, n_ex, n_heads, n_roots, n_open, n_ids))
+    n_roots, n_open, n_ids, n_named = check_commitments(root, probs)
+    n_rev = check_reveals(root, probs)
+    print("protocol: %d changed lines tied; exclusions: %d; heads: %d; roots: %d; opened fields: %d; pick ids: %d; "
+          "named price commitments: %d; price reveals: %d"
+          % (n_lines, n_ex, n_heads, n_roots, n_open, n_ids, n_named, n_rev))
     if "--receipts" in argv:
         url = git("remote", "get-url", "origin")
         m = re.search(r"github\.com[:/]([^/]+/[^/.]+)", url)

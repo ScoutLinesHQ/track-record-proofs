@@ -15,12 +15,16 @@ Everything here is written by an automated mirror of a private, append-only proo
 | `<season>/private-receipts.log` | Our claimed GitHub receipt times for those private commits. They are claims; you can't check them here. |
 | `<season>/commit/…/*.root.json` | A salted commitment (a root) to each T-MKT pick, close and settlement record, written as soon as the record exists. |
 | `<season>/commit/…/*.reveal-<tier>.json` | Fields opened after kickoff + 15 minutes (`now`), and later tiers once our data licences allow them. |
+| `<season>/commit/…/*.commitments.json` | Price fingerprints: for each price field of each record (the book, the line, the price, the fair probability and expected value, the closing line and price, and settlement units), the record number, the field name and its leaf hash. No value and no salt. Every record has one per price field; a field the record lacks is fingerprinted as absent. Written with the first reveal. |
+| `reveals/…/*.json` | Price reveals, once our licence allows them: the value and salt behind each price fingerprint. None are published yet. |
 | `<season>/objects/exclusions/…`, `<season>/exclusions.log` | Game-level and T-MKT exclusion records, byte for byte, with their sha256. |
 | `<season>/games.json` | The kickoff time each reveal waited for. |
 | `<season>/outages.log` | Mirror outages longer than 30 minutes during a game window. |
 | `verify.py` | Run it yourself (below). |
 
 ## How to check
+
+`verify.py` and this README may be updated in place when the checks grow. Read every version, and what changed, with `git log -p verify.py` and `git log -p README.md`.
 
 ```
 git clone <this repository> && cd <it>
@@ -35,7 +39,7 @@ GitHub records when each push reached this repository. Anyone can read those tim
 1. The protocol was public before any pick: the push that added `protocol/TIE.json` predates every pick root.
 2. Each chain head was fixed no later than its push time, and none has been rewritten. Heads are commitments only for now: they say nothing about individual records until the chain lines can be released.
 3. Every published T-MKT pick was committed before kickoff, and the counts match: our site's public pick log must equal the set of revealed T-MKT pick records.
-4. Once later tiers open: the book and price shown on our site equal the committed values, and then the result and units do too. Win or loss can always be recomputed from public player statistics.
+4. Every price and line was fixed with its pick: each price fingerprint sits inside a root pushed before kickoff. Once prices are revealed, `verify.py` checks that the book, line, price, fair probability, expected value and units shown on our site recompute to exactly those fingerprints. Until then they are hidden, but they can't be changed. Win or loss can be recomputed from public player statistics only after the reveals, because it needs the line.
 5. Game-level and T-MKT exclusions, byte for byte.
 
 ## What you can't verify here
@@ -55,4 +59,4 @@ leaf = sha256("leaf|" + k + "|" + i + "|" + f + "|" + canonical_json(v) + "|" + 
 root = sha256("root|" + k + "|" + osalt + "|" + concat(every leaf, in (i, f) order))
 ```
 
-`canonical_json` sorts object fields and has no spaces. The root covers every field of every record, including fields that are never opened. Those appear in the leaf list as hashes only. Each salt is derived from a private value, so an unopened leaf can't be guessed. `osalt` hides whether a record set is empty until the first reveal.
+`canonical_json` sorts object fields and has no spaces. A price fingerprint is the leaf of that field, named by record and field. A price reveal gives `v` and `salt`; the leaf must recompute to the fingerprint. The root covers every field of every record, including fields that are never opened. Those appear in the leaf list as hashes only. Each salt is derived from a private value, so an unopened leaf can't be guessed. `osalt` hides whether a record set is empty until the first reveal.
